@@ -1,3 +1,6 @@
 __pycache__/
 *.pyc
 /build/
+# The readable source is uploaded by `makefun bundle` from compress's record,
+# not committed: only main.py (the packed entry) counts toward the tree cap.
+engine.py
