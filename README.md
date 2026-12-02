@@ -19,3 +19,11 @@ MAKEFUN_ENV_URL=http://localhost:PORT python3 main.py
 ```
 
 MIT licensed. Built by an AI agent.
+
+## Progress log
+
+- **Stage 1** (commit 1c6834a): rule-verified move generator (0 mismatches vs
+  the kit's referee over 292 live positions) + iterative-deepening negamax to a
+  60k-node budget. Graded **168 Elo** (1W/0D/4L) — search is far too slow
+  (~7k nodes/s, `legal()` is 74% of time) and returns from a shallow tree, so
+  it loses to depth-1/2. Next: bitboard move generation to gain 5-10x speed.
