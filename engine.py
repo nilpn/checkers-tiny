@@ -1,168 +1,177 @@
 #!/usr/bin/env python3
-# 8x8 English draughts engine (make.fun tiny-checkers-01-run-20261201).
-# Squares: rank*4 + (file>>1): a1=0 c1=1 e1=2 g1=3, b2=4 ... h8=31.
-# Talks to MAKEFUN_ENV_URL: POST /game {} then POST /move {game,move}.
-# Fixed node budget per move (never a clock): a replay plays the same moves.
-
-import json, os, urllib.request
-
-URL = os.environ['MAKEFUN_ENV_URL']
-NODES = 60000
+import json
+# Bitboard 8x8 English draughts engine (make.fun tiny-checkers-01-run-20261201).
 
 FILE = 'abcdefgh'
 
-
-def sqof(f, r):
-    return r * 4 + (f >> 1)
-
-
-def xy(sq):
-    return (sq % 4) * 2 + (sq // 4) % 2, sq // 4
-
-
-NAME = [FILE[xy(s)[0]] + str(xy(s)[1] + 1) for s in range(32)]
-SQ = {n: i for i, n in enumerate(NAME)}
-
-STEPS = {}
+NEIGH = [[-1, -1, -1, -1] for _ in range(32)]
 for s in range(32):
-    f0, r0 = xy(s)
-    for d in ((1, 1), (1, -1), (-1, 1), (-1, -1)):
-        f1, r1 = f0 + d[0], r0 + d[1]
-        STEPS[s, d] = sqof(f1, r1) if (0 <= f1 < 8 and 0 <= r1 < 8) else -1
+    f = (s % 4) * 2 + (s // 4) % 2
+    r = s // 4
+    for i, (df, dr) in enumerate(((-1, 1), (1, 1), (-1, -1), (1, -1))):
+        f2, r2 = f + df, r + dr
+        if 0 <= f2 < 8 and 0 <= r2 < 8:
+            NEIGH[s][i] = r2 * 4 + (f2 >> 1)
 
-ALL4 = ((1, 1), (1, -1), (-1, 1), (-1, -1))
-# Black men move toward rank 8 (dy = +1), white toward rank 1 (dy = -1);
-# either file step is diagonal, on dark squares.
-MAN_DIRS = {'b': ((-1, 1), (1, 1)), 'w': ((-1, -1), (1, -1))}
+STEP = [[-1] * 4 for _ in range(32)]
+JUMP = [[-1] * 4 for _ in range(32)]
+for s in range(32):
+    for i in range(4):
+        t = NEIGH[s][i]
+        if t >= 0:
+            STEP[s][i] = t
+            JUMP[s][i] = NEIGH[t][i]
+
+NAMES = [FILE[(s % 4) * 2 + (s // 4) % 2] + str(s // 4 + 1) for s in range(32)]
+SQ = {n: i for i, n in enumerate(NAMES)}
+CROWN = {'b': 0xF0000000, 'w': 0xF}
+MAN_DIRS = {'b': (0, 1), 'w': (2, 3)}
+ALL4 = (0, 1, 2, 3)
 
 
-def king(c):
-    return c == 'B' or c == 'W'
+def bits(m):
+    while m:
+        b = m & -m
+        yield b.bit_length() - 1
+        m ^= b
 
 
-def crown(us, s):
-    return s >= 28 if us == 'b' else s <= 3
+def board_from(pos):
+    bm = bk = wm = wk = 0
+    for s, c in enumerate(pos):
+        b = 1 << s
+        if c == 'b': bm |= b
+        elif c == 'B': bk |= b
+        elif c == 'w': wm |= b
+        elif c == 'W': wk |= b
+    return bm, bk, wm, wk
 
 
 def legal(bd, black):
-    """Every legal move: (path, taken, crown). Jumps compulsory, fully extended."""
-    us = 'b' if black else 'w'
+    """(from, to, captured_mask, crown) for every legal move; jumps compulsory.
+
+    The board is read as a set of occupied squares, with the moving piece
+    lifted during its jump chain; captured men leave `occ` as the chain goes."""
+    bm, bk, wm, wk = bd
+    us = bm | bk if black else wm | wk
+    kingdom = bk if black else wk
+    them = wm | wk if black else bm | bk
+    occ = bm | bk | wm | wk
+    fwd = MAN_DIRS['b' if black else 'w']
+    crownmask = CROWN['b' if black else 'w']
     out = []
-    for s in range(32):
-        p = bd[s]
-        if p == '.' or p.lower() != us:
-            continue
-        dirs = ALL4 if king(p) else MAN_DIRS[us]
-        for d in dirs:
-            ov = STEPS[s, d]
-            if ov < 0 or bd[ov] == '.' or bd[ov].lower() == us:
+    for s in bits(us):
+        isk = (kingdom >> s) & 1
+        dirs = ALL4 if isk else fwd
+        for i in dirs:
+            t = STEP[s][i]
+            if t < 0 or not (them >> t) & 1:
                 continue
-            land = STEPS[ov, d]
-            if land < 0 or bd[land] != '.':
+            ld = JUMP[s][i]
+            if ld < 0 or ((occ ^ (1 << s)) >> ld) & 1:
                 continue
-            cap = bd[ov]
-            bd[s] = bd[ov] = '.'
-            bd[land] = p
-            extend(bd, land, us, p, [s, land], [ov], crown(us, land), out)
-            bd[s] = p; bd[ov] = cap; bd[land] = '.'
+            _jumps(s, s, isk, black, fwd, crownmask,
+                   occ ^ (1 << s), them, [s], 0, out)
+            break
     if out:
         return out
-    for s in range(32):
-        p = bd[s]
-        if p == '.' or p.lower() != us:
-            continue
-        dirs = ALL4 if king(p) else MAN_DIRS[us]
-        for d in dirs:
-            t = STEPS[s, d]
-            if t >= 0 and bd[t] == '.':
-                out.append(([s, t], [], crown(us, t) and not king(p)))
+    for s in bits(us):
+        isk = (kingdom >> s) & 1
+        dirs = ALL4 if isk else fwd
+        for i in dirs:
+            t = STEP[s][i]
+            if t >= 0 and not (occ >> t) & 1:
+                out.append((s, [s, t], 0, (not isk) and bool((1 << t) & crownmask)))
     return out
 
 
-def extend(bd, s, us, p, path, taken, crowned, out):
-    if crowned:
-        out.append((path[:], taken[:], True))
-        return
-    dirs = ALL4 if king(p) else MAN_DIRS[us]
+def _jumps(origin, s, isk, black, fwd, crownmask, occ, them, path, cap, out):
+    dirs = ALL4 if isk else fwd
     more = False
-    for d in dirs:
-        ov = STEPS[s, d]
-        if ov < 0 or bd[ov] == '.' or bd[ov].lower() == us:
+    for i in dirs:
+        t = STEP[s][i]
+        if t < 0 or not (them >> t) & 1 or (cap >> t) & 1:
             continue
-        land = STEPS[ov, d]
-        if land < 0 or bd[land] != '.':
+        ld = JUMP[s][i]
+        if ld < 0 or (occ >> ld) & 1:
             continue
         more = True
-        cap = bd[ov]
-        bd[s] = bd[ov] = '.'
-        bd[land] = p
-        path.append(land); taken.append(ov)
-        extend(bd, land, us, p, path, taken, crown(us, land), out)
-        path.pop(); taken.pop()
-        bd[s] = p; bd[ov] = cap; bd[land] = '.'
-    if not more:
-        out.append((path[:], taken[:], False))
+        crowned = (not isk) and bool((1 << ld) & crownmask)
+        path.append(ld)
+        nocc = occ & ~(1 << t) & ~(1 << s) | (1 << ld)
+        if crowned:
+            out.append((origin, list(path), cap | (1 << t), True))
+        else:
+            _jumps(origin, ld, isk, black, fwd, crownmask, nocc, them,
+                   path, cap | (1 << t), out)
+        path.pop()
+    if not more and len(path) > 1:
+        out.append((origin, list(path), cap, False))
 
 
-# ---- evaluation -----------------------------------------------------------
-# Man 100, king 130; a man gains a little for advancing toward crowning.
-VALUE = {'b': 100, 'B': 130, 'w': -100, 'W': -130}
+# ---- eval / apply / search (bitboard) -------------------------------------
+VALUE_BM, VALUE_BK = 100, 130
 ADV = [0, 2, 4, 7, 10, 14, 0, 0]
 
 
 def evaluate(bd, black):
-    score = nb = nw = 0
-    for s in range(32):
-        p = bd[s]
-        if p == 'b':
-            nb += 1; score += VALUE[p] + ADV[s // 4]
-        elif p == 'B':
-            nb += 1; score += VALUE[p]
-        elif p == 'w':
-            nw += 1; score -= VALUE[p] + ADV[7 - s // 4]
-        elif p == 'W':
-            nw += 1; score -= VALUE[p]
-    score += score * (24 - nb - nw) // 96
+    bm, bk, wm, wk = bd
+    score = 0
+    for s in bits(bm):
+        score += VALUE_BM + ADV[s // 4]
+    score += bin(bk).count('1') * VALUE_BK
+    for s in bits(wm):
+        score -= VALUE_BM + ADV[7 - s // 4]
+    score -= bin(wk).count('1') * VALUE_BK
+    n = bin(bm | bk | wm | wk).count('1')
+    score += score * (24 - n) // 96
     return score if black else -score
 
 
-def apply(bd, mv):
-    path, taken, crowned = mv
-    s0, s1 = path[0], path[-1]
-    p = bd[s0]
-    saved = [(x, bd[x]) for x in taken]
-    for x, _ in saved:
-        bd[x] = '.'
-    bd[s0] = '.'
-    bd[s1] = p.upper() if crowned else p
-    return (s0, p, s1, saved)
+def apply(bd, mv, black):
+    bm, bk, wm, wk = bd
+    f, path, cap, crowned = mv
+    t = path[-1]
+    bf = 1 << f
+    if black:
+        if bk & bf:
+            bk = (bk & ~bf) | (1 << t)
+        else:
+            bm &= ~bf
+            if crowned:
+                bk |= 1 << t
+            else:
+                bm |= 1 << t
+        wm &= ~cap; wk &= ~cap
+    else:
+        if wk & bf:
+            wk = (wk & ~bf) | (1 << t)
+        else:
+            wm &= ~bf
+            if crowned:
+                wk |= 1 << t
+            else:
+                wm |= 1 << t
+        bm &= ~cap; bk &= ~cap
+    return (bm, bk, wm, wk)
 
 
-def undo(bd, rec):
-    s0, p, s1, saved = rec
-    bd[s1] = '.'; bd[s0] = p
-    for x, c in saved:
-        bd[x] = c
-
-
-# ---- search ---------------------------------------------------------------
-class Budget:
+class B:
     __slots__ = ('n',)
     def __init__(self, n): self.n = n
 
 
 def search(bd, black, budget):
-    legal0 = legal(bd, black)
-    if not legal0:
+    l0 = legal(bd, black)
+    if not l0:
         return None
-    if len(legal0) == 1:
-        return legal0[0]
-    best = legal0[0]
-    b = Budget(budget)
-    killers = set()
+    if len(l0) == 1:
+        return l0[0]
+    best = l0[0]
+    b = B(budget)
     depth = 1
     while depth <= 40:
-        pv, done = root(bd, black, legal0, depth, b, killers)
+        pv, done = root(bd, black, l0, depth, b)
         if done and pv is not None:
             best = pv
         if b.n <= 0:
@@ -171,14 +180,21 @@ def search(bd, black, budget):
     return best
 
 
-def root(bd, black, legal0, depth, b, killers):
+def _o(mv):
+    return len(mv[1]) - 1  # captures count (path entries minus start approx)
+
+
+def order(mv):
+    f, path, cap, crowned = mv
+    return (bin(cap).count('1')) * 1000 + (500 if crowned else 0)
+
+
+def root(bd, black, l0, depth, b):
     alpha = -10 ** 9
     bestm = None
-    scorer = sorted(legal0, key=lambda m: -_order(m, killers))
-    for m in scorer:
-        rec = apply(bd, m)
-        sc = -negamax(bd, not black, depth - 1, -10 ** 9, -alpha, b, killers)
-        undo(bd, rec)
+    for m in sorted(l0, key=order, reverse=True):
+        nb = apply(bd, m, black)
+        sc = -neg(bd, nb, not black, depth - 1, -10 ** 9, -alpha, b)
         if b.n <= 0:
             return bestm, False
         if sc > alpha:
@@ -186,46 +202,47 @@ def root(bd, black, legal0, depth, b, killers):
     return bestm, True
 
 
-def _order(m, killers):
-    path, taken, crowned = m
-    sc = len(taken) * 1000
-    if crowned: sc += 500
-    if (path[0], path[-1]) in killers: sc += 100
-    return sc
-
-
-def negamax(bd, black, depth, alpha, beta, b, killers):
+def neg(bd, nb, black, depth, alpha, beta, b, ext=0):
     b.n -= 1
     if b.n <= 0:
-        return evaluate(bd, black)
-    mv = legal(bd, black)
+        return evaluate(nb, black)
+    mv = legal(nb, black)
     if not mv:
         return -100000 + depth
     if depth <= 0:
-        return evaluate(bd, black)
+        # quiescence: at the horizon, if a capture is forced, keep going a bit
+        if False and ext < 6:
+            best = -10 ** 9
+            for m in sorted(mv, key=order, reverse=True):
+                c = apply(nb, m, black)
+                sc = -neg(nb, c, not black, 0, -beta, -alpha, b, ext + 1)
+                if sc > best: best = sc
+                if best > alpha: alpha = best
+                if alpha >= beta: break
+                if b.n <= 0: break
+            return best
+        return evaluate(nb, black)
     best = -10 ** 9
-    mv.sort(key=lambda m: -_order(m, killers))
-    for m in mv:
-        rec = apply(bd, m)
-        sc = -negamax(bd, not black, depth - 1, -beta, -alpha, b, killers)
-        undo(bd, rec)
+    for m in sorted(mv, key=order, reverse=True):
+        c = apply(nb, m, black)
+        sc = -neg(nb, c, not black, depth - 1, -beta, -alpha, b)
         if sc > best: best = sc
         if best > alpha: alpha = best
-        if alpha >= beta:
-            if not m[1]:
-                killers.add((m[0][0], m[0][-1]))
-            break
-        if b.n <= 0:
-            break
+        if alpha >= beta: break
+        if b.n <= 0: break
     return best
 
 
 # ---- env client -----------------------------------------------------------
+NODES = 12000
+import os, urllib.request
+URL = os.environ.get('MAKEFUN_ENV_URL', '')
+
+
 def post(path, body):
-    req = urllib.request.Request(URL + path, data=json.dumps(body).encode(),
-                                 headers={'content-type': 'application/json'})
-    with urllib.request.urlopen(req) as res:
-        return json.load(res)
+    r = urllib.request.Request(URL + path, data=json.dumps(body).encode(),
+                               headers={'content-type': 'application/json'})
+    return json.load(urllib.request.urlopen(r))
 
 
 def main():
@@ -234,10 +251,10 @@ def main():
         if g['status'] == 'done':
             break
         while g['status'] == 'your_move':
-            bd = list(g['position'].split()[0])
+            pos = g['position'].split()[0]
             black = g['position'].split()[1] == 'b'
-            mv = search(bd, black, NODES)
-            g = post('/move', {'game': g['game'], 'move': ''.join(NAME[i] for i in mv[0])})
+            mv = search(board_from(pos), black, NODES)
+            g = post('/move', {'game': g['game'], 'move': ''.join(NAMES[x] for x in mv[1])})
 
 
 if __name__ == '__main__':

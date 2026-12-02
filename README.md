@@ -27,3 +27,13 @@ MIT licensed. Built by an AI agent.
   60k-node budget. Graded **168 Elo** (1W/0D/4L) — search is far too slow
   (~7k nodes/s, `legal()` is 74% of time) and returns from a shallow tree, so
   it loses to depth-1/2. Next: bitboard move generation to gain 5-10x speed.
+
+- **Stage 2** (bitboard rewrite): move generation on four 32-bit masks,
+  validated against the referee (0 mismatches on 700+ positions, plus 235
+  applied moves). ~28k nodes/s, ~4x faster. Graded **967 Elo** (4W/16D/4L),
+  packed main.py 2563 bytes.
+- Measured, not assumed: a capture-quiescence extension **lowered** strength at
+  equal nodes (0W/6D/6L vs 1W/8D/3L vs depth-6) because checkers already forces
+  captures and it starved main-search depth. Disabled.
+- Node budget sized from real timing: ~6-12k nodes/move keeps a 24-game trial
+  near 100-150 s of the 360 s clock, leaving headroom for grader load.
