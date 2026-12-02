@@ -37,3 +37,13 @@ MIT licensed. Built by an AI agent.
   captures and it starved main-search depth. Disabled.
 - Node budget sized from real timing: ~6-12k nodes/move keeps a 24-game trial
   near 100-150 s of the 360 s clock, leaving headroom for grader load.
+
+- **Stage 3** (PVS + TT + killers/history + house PST eval): reaches depth 8 in
+  4.5k nodes (was 6). The eval was the real bottleneck — matching the house's
+  piece-square eval flipped v3 vs depth-6 from 0W/8D/8L to 6W/6D/4L. Best
+  trial **1137 Elo** (12k nodes, 4W/18D/2L), packed 2968 bytes.
+- **Determinism / clock**: the trial's 360 s clock counts wall time on our
+  moves. At 16k nodes a trial used 97% (>360 s with one slow game) and the
+  grade went nondeterministic (unranked). 12k nodes uses ~44% (max move
+  0.4 s), the safe sweet spot. Always grade solo: concurrent CPU load caused a
+  false nondeterministic result.
