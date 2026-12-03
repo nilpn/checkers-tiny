@@ -47,3 +47,11 @@ MIT licensed. Built by an AI agent.
   grade went nondeterministic (unranked). 12k nodes uses ~44% (max move
   0.4 s), the safe sweet spot. Always grade solo: concurrent CPU load caused a
   false nondeterministic result.
+
+- **Stage 4** (eval tuning round): tried trade-term divisor 64/96/160,
+  removing the trade term, and king values 150/200; also aspiration windows.
+  The divisor 64 won more head-to-heads vs depth-4 (21W/8D/1L vs 15W/14D/1L
+  over 30 games) but scored **no better on the real ladder** (1005-1009), since
+  the real schedule sends us to depth-6 and the odds levels. King value and
+  aspiration made no difference. Kept the house eval at **8k nodes**
+  (1049 / 1093 Elo, 68% / 32% of the clock, always valid).
